@@ -1,0 +1,69 @@
+// Production data-model seam for PostgreSQL + Prisma.
+//
+// FileFlow's sandbox/dev deployment keeps job history in a fast local journal
+// (src/server/store.ts). When you deploy with accounts / cross-device history,
+// switch the store to Prisma with this schema:
+//
+//   1. npm i -D prisma && npm i @prisma/client
+//   2. npx prisma migrate dev --name init
+//   3. Implement JobStore with PrismaClient in src/server/store.ts
+//      (the read/write interface there maps 1:1 to these models).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id         String   @id @default(cuid())
+  email      String   @unique
+  name       String?
+  createdAt  DateTime @default(now())
+  jobs       Job[]
+  files      File[]
+  preference Json?
+}
+
+model Job {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  tool      String
+  state     String // queued | processing | done | error | cancelled
+  progress  Int      @default(0)
+  stage     String   @default("")
+  message   String?
+  error     String?
+  options   Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  inputs    File[]   @relation("JobInputs")
+  outputs   File[]   @relation("JobOutputs")
+
+  @@index([userId, createdAt])
+  @@index([tool, state])
+}
+
+model File {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  name      String
+  size      Int
+  ext       String
+  mime      String
+  kind      String // upload | output
+  jobId     String?
+  asInput   Job[]    @relation("JobInputs")
+  asOutput  Job[]    @relation("JobOutputs")
+  info      Json?
+  createdAt DateTime @default(now())
+  expiresAt DateTime // TTL cleanup — matches FILEFLOW_TTL_HOURS
+
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+}

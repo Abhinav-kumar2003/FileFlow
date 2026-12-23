@@ -1,0 +1,39 @@
+services:
+  fileflow:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      FILEFLOW_DATA_DIR: /data
+      FILEFLOW_TTL_HOURS: "2"
+      FILEFLOW_MAX_UPLOAD_MB: "100"
+      FILEFLOW_MAX_JOBS: "3"
+      FILEFLOW_SECRET: "${FILEFLOW_SECRET:-}"
+    volumes:
+      - fileflow-data:/data
+    restart: unless-stopped
+    # resource caps keep runaway conversions in check
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 3g
+
+  # Optional: PostgreSQL for the production history/metadata store.
+  # The app currently uses its file journal (see src/server/store.ts);
+  # wire it up with prisma/schema.prisma when you enable accounts/history sync.
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: fileflow
+      POSTGRES_PASSWORD: fileflow-dev-only
+      POSTGRES_DB: fileflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+volumes:
+  fileflow-data:
+  pg-data:
