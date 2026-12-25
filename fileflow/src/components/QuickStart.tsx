@@ -5,6 +5,7 @@ import { useCallback, useRef, useState } from "react";
 import { TOOLS, CATEGORY_META } from "@/lib/tools";
 import type { FileMeta } from "@/lib/types";
 import { fmtBytes } from "@/lib/format";
+import { uploadFile } from "@/lib/upload";
 import { ToolGlyph } from "./ToolGlyph";
 import { useRecents } from "@/stores/recents";
 
@@ -39,31 +40,10 @@ export default function QuickStart() {
     setErr(null);
     setUploaded(null);
     setPct(3);
-    const form = new FormData();
-    form.append("file", local);
     try {
-      const res = await new Promise<{ status: number; data: Record<string, unknown> }>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", "/api/upload");
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable) setPct(Math.max(3, Math.round((e.loaded / e.total) * 88)));
-        };
-        xhr.onload = () => {
-          try {
-            resolve({ status: xhr.status, data: JSON.parse(xhr.responseText) });
-          } catch {
-            reject(new Error(`Upload failed (${xhr.status})`));
-          }
-        };
-        xhr.onerror = () => reject(new Error("Network error while uploading"));
-        xhr.send(form);
-      });
+      const res = await uploadFile(local, setPct);
       setPct(100);
-      if (res.status >= 200 && res.status < 300 && res.data.file) {
-        setTimeout(() => setUploaded(res.data.file as FileMeta), 250);
-      } else {
-        setErr(String(res.data.error || `Upload failed (${res.status})`));
-      }
+      setTimeout(() => setUploaded(res.file), 250);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Upload failed");
     } finally {

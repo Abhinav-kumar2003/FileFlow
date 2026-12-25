@@ -7,6 +7,7 @@ import {
   outName,
   registerBuffer,
   runPyJson,
+  workdir,
   MIME,
 } from "./util";
 
@@ -16,8 +17,8 @@ import {
 async function readImageInput(ctx: ProcessorCtx, input: FileMeta): Promise<Buffer> {
   const buf = readUpload(input.id);
   if (input.ext === "bmp" || input.ext === "ico") {
-    const dir = `${process.env.FILEFLOW_DATA_DIR || "data"}/tmp-pil-${ctx.jobId}-${input.id}`;
-    const pngPath = `${dir}.png`;
+    const dir = workdir(ctx);
+    const pngPath = `${dir}/tmp-pil-${input.id}.png`;
     await runPyJson("imgops.py", ["topng", uploadPath(input.id), pngPath]);
     const { readFileSync, rmSync } = await import("fs");
     const png = readFileSync(pngPath);

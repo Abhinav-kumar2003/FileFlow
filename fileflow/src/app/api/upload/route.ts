@@ -53,7 +53,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: verdict.reason || "Unsupported file." }, { status: 400 });
   }
 
-  const meta = saveUpload({ name: rawName.slice(0, 150), size: file.size, ext, mime: file.type || "" }, buf);
+  const meta = await saveUpload({ name: rawName.slice(0, 150), size: file.size, ext, mime: file.type || "" }, buf);
 
   // best-effort smart analysis (never blocks the upload on failure)
   let info: Record<string, unknown> = {};

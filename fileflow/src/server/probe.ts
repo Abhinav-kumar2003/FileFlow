@@ -2,7 +2,7 @@ import fs from "fs";
 import { run } from "./proc";
 import { EXTERNAL_BINARIES } from "./config";
 import { runPyJson } from "./processors/util";
-import { uploadPath } from "./storage";
+import { uploadPath, ensureUploadPath } from "./storage";
 import type { FileMeta } from "@/lib/types";
 
 /**
@@ -17,6 +17,7 @@ const DOC_EXTS = new Set(["pdf", "docx", "xlsx", "pptx", "odt"]);
 export async function probeFile(file: FileMeta): Promise<Record<string, unknown>> {
   const ext = file.ext;
   try {
+    await ensureUploadPath(file.id);
     if (IMG_EXTS.has(ext)) {
       const sharp = (await import("sharp")).default;
       const meta = await sharp(uploadPath(file.id), { animated: true }).metadata();

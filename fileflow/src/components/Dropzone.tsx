@@ -2,6 +2,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import { fmtBytes } from "@/lib/format";
+import { uploadFile } from "@/lib/upload";
 import type { FileMeta, ToolDef } from "@/lib/types";
 import { IconUpload, IconTrash } from "./Icons";
 
@@ -31,62 +32,38 @@ export default function Dropzone({ tool, files, recommendations, onError, onUplo
   const acceptAttr = tool.accept.map((e) => `.${e}`).join(",");
 
   const uploadOne = useCallback(
-    (local: File) =>
-      new Promise<void>((resolve) => {
-        const ext = (local.name.split(".").pop() || "").toLowerCase();
-        if (!tool.accept.includes(ext)) {
-          setPicked((p) => p.filter((x) => x.local !== local));
-          onError(
-            `“${local.name}” is a .${ext} file — this tool accepts: ${tool.accept
-              .map((a) => `.${a}`)
-              .join(", ")}`
-          );
-          resolve();
-          return;
-        }
-        if (local.size > MAX_MB * 1024 * 1024) {
-          setPicked((p) => p.filter((x) => x.local !== local));
-          onError(`“${local.name}” is over the ${MAX_MB} MB limit.`);
-          resolve();
-          return;
-        }
-        if (local.size === 0) {
-          setPicked((p) => p.filter((x) => x.local !== local));
-          onError(`“${local.name}” is empty (0 bytes).`);
-          resolve();
-          return;
-        }
-        const xhr = new XMLHttpRequest();
-        const form = new FormData();
-        form.append("file", local);
-        const update = (pct: number) =>
-          setPicked((p) => p.map((x) => (x.local === local ? { ...x, progress: pct } : x)));
-        xhr.open("POST", "/api/upload");
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable) update(Math.round((e.loaded / e.total) * 92));
-        };
-        xhr.onload = () => {
-          setPicked((p) => p.filter((x) => x.local !== local));
-          try {
-            const res = JSON.parse(xhr.responseText);
-            if (xhr.status >= 200 && xhr.status < 300 && res.file) {
-              update(100);
-              onUploaded(res.file, res.recommendation ?? null);
-            } else {
-              onError(res.error || `Upload failed (${xhr.status}).`);
-            }
-          } catch {
-            onError(`Upload failed (${xhr.status}).`);
-          }
-          resolve();
-        };
-        xhr.onerror = () => {
-          setPicked((p) => p.filter((x) => x.local !== local));
-          onError("Network error while uploading.");
-          resolve();
-        };
-        xhr.send(form);
-      }),
+    async (local: File) => {
+      const ext = (local.name.split(".").pop() || "").toLowerCase();
+      if (!tool.accept.includes(ext)) {
+        setPicked((p) => p.filter((x) => x.local !== local));
+        onError(
+          `“${local.name}” is a .${ext} file — this tool accepts: ${tool.accept
+            .map((a) => `.${a}`)
+            .join(", ")}`
+        );
+        return;
+      }
+      if (local.size > MAX_MB * 1024 * 1024) {
+        setPicked((p) => p.filter((x) => x.local !== local));
+        onError(`“${local.name}” is over the ${MAX_MB} MB limit.`);
+        return;
+      }
+      if (local.size === 0) {
+        setPicked((p) => p.filter((x) => x.local !== local));
+        onError(`“${local.name}” is empty (0 bytes).`);
+        return;
+      }
+      const update = (pct: number) =>
+        setPicked((p) => p.map((x) => (x.local === local ? { ...x, progress: pct } : x)));
+      try {
+        const res = await uploadFile(local, update);
+        setPicked((p) => p.filter((x) => x.local !== local));
+        onUploaded(res.file, res.recommendation);
+      } catch (e) {
+        setPicked((p) => p.filter((x) => x.local !== local));
+        onError(e instanceof Error ? e.message : "Upload failed.");
+      }
+    },
     [tool, onError, onUploaded]
   );
 

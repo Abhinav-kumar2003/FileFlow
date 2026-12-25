@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getUpload, uploadPath } from "@/server/storage";
+import { getUpload, ensureUploadPath } from "@/server/storage";
 import { runPyJson } from "@/server/processors/util";
 import { rateLimit, clientIp } from "@/server/ratelimit";
 import { probeFile } from "@/server/probe";
@@ -38,7 +38,7 @@ export async function POST(req: Request) {
   if (!question) {
     return NextResponse.json({ error: "Type a question first." }, { status: 400 });
   }
-  const meta = getUpload(fileId);
+  const meta = await getUpload(fileId);
   if (!meta) {
     return NextResponse.json({ error: "The document has expired — please upload it again." }, { status: 410 });
   }
@@ -50,7 +50,8 @@ export async function POST(req: Request) {
     text = cached.text;
   } else {
     try {
-      const res = await runPyJson("docops.py", ["extract-text", uploadPath(fileId), "--maxChars", "220000", "--ext", meta.ext], {
+      const localPath = await ensureUploadPath(fileId);
+      const res = await runPyJson("docops.py", ["extract-text", localPath, "--maxChars", "220000", "--ext", meta.ext], {
         timeoutMs: 240_000,
       });
       text = String(res.text ?? "");

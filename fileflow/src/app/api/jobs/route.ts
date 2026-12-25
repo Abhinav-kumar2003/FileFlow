@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { waitUntil } from "@vercel/functions";
 import { getTool } from "@/lib/tools";
 import { submitJob } from "@/server/queue";
 import { getUpload, signDownload } from "@/server/storage";
@@ -51,15 +52,22 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: `“${tool.title}” accepts a single file.` }, { status: 400 });
   }
 
-  const inputs: FileMeta[] = [];
-  for (const id of fileIds) {
-    const meta = getUpload(id);
-    if (!meta) {
-      return NextResponse.json(
-        { error: "One of the files has expired. Please upload it again." },
-        { status: 410 }
-      );
-    }
+  const inputs: FileMeta[] = await Promise.all(
+    fileIds.map(async (id) => {
+      const meta = await getUpload(id);
+      if (!meta) {
+        throw new Error("EXPIRED");
+      }
+      return meta;
+    })
+  ).catch(() => []);
+  if (inputs.length !== fileIds.length) {
+    return NextResponse.json(
+      { error: "One of the files has expired. Please upload it again." },
+      { status: 410 }
+    );
+  }
+  for (const meta of inputs) {
     const accepted = tool.accept.some((a) => a === meta.ext);
     if (!accepted) {
       return NextResponse.json(
@@ -67,7 +75,6 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
-    inputs.push(meta);
   }
 
   // light option validation against the registry
@@ -94,11 +101,16 @@ export async function POST(req: Request) {
     }
   }
 
-  const job = submitJob(tool.slug, inputs, options);
+  const { job, executionPromise } = await submitJob(tool.slug, inputs, options);
+  try {
+    waitUntil(executionPromise);
+  } catch {
+    /* non-Vercel runtime runs in-process */
+  }
   return NextResponse.json({ jobId: job.id, job: decorateJob(job) }, { status: 202 });
 }
 
 export async function GET() {
-  const jobs = listJobs(50).map(decorateJob);
+  const jobs = (await listJobs(50)).map(decorateJob);
   return NextResponse.json({ jobs });
 }

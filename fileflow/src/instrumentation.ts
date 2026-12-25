@@ -11,18 +11,18 @@ export async function register() {
 
   ensureDirs();
 
-  const tick = () => {
+  const tick = async () => {
     try {
-      const { files } = cleanupExpired();
+      const { files } = await cleanupExpired();
       if (files > 0) {
         console.log(`[fileflow] TTL cleanup removed ${files} expired file(s)`);
       }
-      flush();
+      await flush();
     } catch (e) {
       console.error("[fileflow] cleanup error", e);
     }
   };
 
-  setInterval(tick, 10 * 60_000).unref?.();
-  setTimeout(tick, 30_000).unref?.();
+  setInterval(() => void tick(), 10 * 60_000).unref?.();
+  setTimeout(() => void tick(), 30_000).unref?.();
 }

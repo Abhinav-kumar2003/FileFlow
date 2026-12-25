@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getOutput, verifyDownload, readOutput } from "@/server/storage";
+import { getOutput, verifyDownload, readOutputStream } from "@/server/storage";
 
 export const runtime = "nodejs";
 
@@ -10,7 +10,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const exp = searchParams.get("exp") || "";
   const sig = searchParams.get("sig") || "";
 
-  const meta = getOutput(id);
+  const meta = await getOutput(id);
   if (!meta) {
     return NextResponse.json({ error: "File expired." }, { status: 404 });
   }
@@ -18,11 +18,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     return NextResponse.json({ error: "Invalid or expired link." }, { status: 403 });
   }
 
-  const buf = readOutput(id);
-  return new NextResponse(new Uint8Array(buf), {
+  const stream = await readOutputStream(id);
+  if (!stream) {
+    return NextResponse.json({ error: "File not found." }, { status: 404 });
+  }
+  return new NextResponse(stream, {
     headers: {
       "Content-Type": meta.mime || "application/octet-stream",
-      "Content-Length": String(buf.length),
+      "Content-Length": String(meta.size),
       "Content-Disposition": "inline",
       "Cache-Control": "private, no-store",
       "X-Content-Type-Options": "nosniff",

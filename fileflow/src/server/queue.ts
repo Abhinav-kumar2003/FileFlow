@@ -1,21 +1,23 @@
 import { MAX_CONCURRENT_JOBS, JOB_TIMEOUT_MS } from "./config";
 import { createJob, updateJob, getJob } from "./store";
-import { newId } from "./storage";
+import { ensureUploadPath, newId } from "./storage";
 import type { Job, FileMeta } from "@/lib/types";
 import { PROCESSORS } from "./processors";
 
 /**
- * In-process background job queue: job ids, states, progress, failure
- * handling, retry and cancellation. Long-running conversions never block
- * an HTTP request — clients poll GET /api/jobs/:id.
+ * Background job queue: job ids, states, progress, failure handling, retry
+ * and cancellation. Long-running conversions return 202 and continue via
+ * waitUntil() on Vercel or in-process in Node/Docker.
  */
 
 interface QueueItem {
   jobId: string;
   cancelRequested: boolean;
+  resolve: () => void;
 }
 
 const waiting: QueueItem[] = [];
+const active = new Map<string, QueueItem>();
 let running = 0;
 
 export interface ProcessorCtx {
@@ -32,11 +34,11 @@ export type Processor = (ctx: ProcessorCtx) => Promise<{
   message?: string;
 }>;
 
-export function submitJob(
+export async function submitJob(
   tool: string,
   inputs: FileMeta[],
   options: Record<string, unknown>
-): Job {
+): Promise<{ job: Job; executionPromise: Promise<void> }> {
   const id = newId();
   const job: Job = {
     id,
@@ -50,25 +52,34 @@ export function submitJob(
     outputs: [],
     options,
   };
-  createJob(job);
-  waiting.push({ jobId: id, cancelRequested: false });
+  await createJob(job);
+
+  let resolve!: () => void;
+  const executionPromise = new Promise<void>((res) => {
+    resolve = res;
+  });
+
+  waiting.push({ jobId: id, cancelRequested: false, resolve });
   pump();
-  return job;
+  return { job, executionPromise };
 }
 
-export function requestCancel(jobId: string): boolean {
-  const j = getJob(jobId);
+export async function requestCancel(jobId: string): Promise<boolean> {
+  const j = await getJob(jobId);
   if (!j) return false;
   if (j.state === "queued") {
     const idx = waiting.findIndex((w) => w.jobId === jobId);
-    if (idx >= 0) waiting.splice(idx, 1);
-    updateJob(jobId, { state: "cancelled", stage: "Cancelled" });
+    if (idx >= 0) {
+      const [removed] = waiting.splice(idx, 1);
+      removed.resolve();
+    }
+    await updateJob(jobId, { state: "cancelled", stage: "Cancelled" });
     return true;
   }
   if (j.state === "processing") {
-    const item = waiting.find((w) => w.jobId === jobId);
+    const item = active.get(jobId) || waiting.find((w) => w.jobId === jobId);
     if (item) item.cancelRequested = true;
-    updateJob(jobId, { stage: "Cancelling…" });
+    await updateJob(jobId, { state: "cancelled", stage: "Cancelling…" });
     return true;
   }
   return false;
@@ -77,39 +88,65 @@ export function requestCancel(jobId: string): boolean {
 function pump() {
   while (running < MAX_CONCURRENT_JOBS && waiting.length > 0) {
     const item = waiting.shift()!;
+    active.set(item.jobId, item);
     running++;
-    execute(item).finally(() => {
-      running--;
-      pump();
-    });
+    execute(item)
+      .finally(() => {
+        active.delete(item.jobId);
+        running--;
+        item.resolve();
+        pump();
+      });
   }
 }
 
 async function execute(item: QueueItem) {
   const { jobId } = item;
-  const job = getJob(jobId);
+  const job = await getJob(jobId);
   if (!job || job.state === "cancelled") return;
   const processor = PROCESSORS[job.tool];
-  updateJob(jobId, { state: "processing", progress: 2, stage: "Starting…" });
-  const started = Date.now();
+
+  // Serialize progress writes so Blob/DB updates never overwrite out of order.
+  let writeChain = updateJob(jobId, { state: "processing", progress: 2, stage: "Starting…" });
+  const enqueueUpdate = (patch: Partial<Job>) => {
+    writeChain = writeChain.then(() => updateJob(jobId, patch)).catch(() => undefined);
+    return writeChain;
+  };
+
+  let lastCancelCheck = Date.now();
+  const pollCancel = () => {
+    const now = Date.now();
+    if (now - lastCancelCheck > 2000) {
+      lastCancelCheck = now;
+      getJob(jobId)
+        .then((fresh) => {
+          if (fresh?.state === "cancelled") item.cancelRequested = true;
+        })
+        .catch(() => undefined);
+    }
+    return item.cancelRequested;
+  };
+
   try {
     if (!processor) throw new Error(`No processor registered for tool “${job.tool}”`);
+    await Promise.all(job.inputs.map((f) => ensureUploadPath(f.id)));
     const result = await Promise.race([
       processor({
         jobId,
         inputs: job.inputs,
         options: job.options || {},
         setProgress: (pct, stage) => {
-          updateJob(jobId, { progress: Math.max(1, Math.min(99, Math.round(pct))), stage });
+          void enqueueUpdate({ progress: Math.max(1, Math.min(99, Math.round(pct))), stage });
         },
-        isCancelled: () => item.cancelRequested,
+        isCancelled: pollCancel,
         signalTimeoutMs: JOB_TIMEOUT_MS,
       }),
       new Promise<never>((_, rej) =>
         setTimeout(() => rej(new Error("Processing timed out — try a smaller file or fewer options.")), JOB_TIMEOUT_MS)
       ),
     ]);
-    updateJob(jobId, {
+    await writeChain;
+    await updateJob(jobId, {
       state: "done",
       progress: 100,
       stage: "Done",
@@ -126,8 +163,9 @@ async function execute(item: QueueItem) {
       message: result.message,
     });
   } catch (e) {
+    await writeChain;
     const msg = e instanceof Error ? e.message : String(e);
-    updateJob(jobId, {
+    await updateJob(jobId, {
       state: item.cancelRequested ? "cancelled" : "error",
       stage: item.cancelRequested ? "Cancelled" : "Failed",
       error: item.cancelRequested ? "Cancelled by user" : msg,

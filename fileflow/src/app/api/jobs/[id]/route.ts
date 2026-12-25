@@ -7,28 +7,32 @@ import type { Job } from "@/lib/types";
 
 export const runtime = "nodejs";
 
-function pruneOutputs(job: Job): Job {
+async function pruneOutputs(job: Job): Promise<Job> {
+  const [validInputs, validOutputs] = await Promise.all([
+    Promise.all(job.inputs.map(async (f) => ((await getUpload(f.id)) ? f : null))),
+    Promise.all(job.outputs.map(async (o) => ((await getOutput(o.fileId)) ? o : null))),
+  ]);
   return {
     ...job,
-    inputs: job.inputs.filter((f) => getUpload(f.id) !== null),
-    outputs: job.outputs.filter((o) => getOutput(o.fileId) !== null),
+    inputs: validInputs.filter((f): f is Job["inputs"][number] => f !== null),
+    outputs: validOutputs.filter((o): o is Job["outputs"][number] => o !== null),
   };
 }
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const job = getJob(id);
+  const job = await getJob(id);
   if (!job) {
     return NextResponse.json({ error: "Job not found." }, { status: 404 });
   }
-  return NextResponse.json({ job: decorateJob(pruneOutputs(job)) });
+  return NextResponse.json({ job: decorateJob(await pruneOutputs(job)) });
 }
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const ok = requestCancel(id);
+  const ok = await requestCancel(id);
   if (!ok) {
-    const job = getJob(id);
+    const job = await getJob(id);
     if (!job) return NextResponse.json({ error: "Job not found." }, { status: 404 });
     return NextResponse.json({ error: "Job can no longer be cancelled." }, { status: 409 });
   }
